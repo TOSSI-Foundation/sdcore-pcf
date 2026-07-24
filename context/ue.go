@@ -103,7 +103,9 @@ type UeSmPolicyData struct {
 
 // NewUeAMPolicyData returns created UeAMPolicyData data and insert this data to Ue.AMPolicyData with assolId as key
 func (ue *UeContext) NewUeAMPolicyData(assolId string, req models.PolicyAssociationRequest) *UeAMPolicyData {
-	ue.Gpsi = req.GetGpsi()
+	if g := req.GetGpsi(); g != "" { // do not wipe a valid gpsi with an empty AM-policy update
+		ue.Gpsi = g
+	}
 	ue.Pei = req.GetPei()
 	ue.GroupIds = req.GetGroupIds()
 	ue.AMPolicyData[assolId] = &UeAMPolicyData{
@@ -434,7 +436,7 @@ func (ue *UeContext) SMPolicyFindByIpv6(v6 string) *UeSmPolicyData {
 func (ue *UeContext) SMPolicyFindByIdentifiersIpv4(
 	v4 string, sNssai *models.Snssai, dnn string, ipDomain string,
 ) *UeSmPolicyData {
-	for _, smPolicy := range ue.SmPolicyData {
+	for id, smPolicy := range ue.SmPolicyData {
 		policyContext := smPolicy.PolicyContext
 		if policyContext.GetIpv4Address() == v4 {
 			if dnn != "" && policyContext.Dnn != dnn {
@@ -446,9 +448,16 @@ func (ue *UeContext) SMPolicyFindByIdentifiersIpv4(
 			if sNssai != nil && !reflect.DeepEqual(sNssai, policyContext.SliceInfo) {
 				continue
 			}
+			// EXACT IPv4 match. The SMF now stamps Ipv4Address into every SM policy
+			// (static per-IMSI UE IP), so match strictly. The old code returned the
+			// FIRST policy regardless of IP -> the terminating Rx AAR (no gpsi) bound
+			// the callee IP to whichever UE was first in the map, poisoning the
+			// IP->supi association and breaking calls after 7489 originated.
+			logger.CtxLog.Infof("PCFDBG-BIND SMPolicy[%s] EXACT match N5 IPv4: %s", id, v4)
 			return smPolicy
 		}
 	}
+	logger.CtxLog.Infof("No SMPolicy for N5 IPv4: %s dnn=%s ipDomain=%s", v4, dnn, ipDomain)
 	return nil
 }
 

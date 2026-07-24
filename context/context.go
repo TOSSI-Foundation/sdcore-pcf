@@ -275,10 +275,19 @@ func (c *PCFContext) SessionBinding(req *models.AppSessionContextReqData) (*UeSm
 
 	if selectedUE != nil {
 		policy, err = ueSMPolicyFindByAppSessionContext(selectedUE, req)
-	} else {
+	}
+	// IMS: our Rx→N5 gateway sends gpsi+ueIpv4 but no supi, and the stored PCF
+	// UE may not carry a matching gpsi. If supi/gpsi selection did not yield a
+	// policy, scan all UE contexts and STOP at the first that binds (the stock
+	// loop overwrote the result with a later empty UE, losing the match).
+	if policy == nil {
 		c.UePool.Range(func(key, value interface{}) bool {
-			ue := value.(*UeContext)
-			policy, err = ueSMPolicyFindByAppSessionContext(ue, req)
+			p, e := ueSMPolicyFindByAppSessionContext(value.(*UeContext), req)
+			if p != nil {
+				policy, err = p, nil
+				return false
+			}
+			_ = e
 			return true
 		})
 	}

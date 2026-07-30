@@ -317,6 +317,24 @@ func postAppSessCtxProcedure(appSessCtx *models.AppSessionContext) (*models.AppS
 	}
 	logger.PolicyAuthorizationlog.Infof("session Binding Success - UeIpv4[%s], UeIpv6[%s], UeMac[%s]",
 		ascReqData.Get().GetUeIpv4(), ascReqData.Get().GetUeIpv6(), ascReqData.Get().GetUeMac())
+	logger.PolicyAuthorizationlog.Warnf("PCFDBG-Binding app-session bound UeIpv4[%s] supi[%s] pduSessionId[%d]",
+		ascReqData.Get().GetUeIpv4(), smPolicy.PcfUe.Supi, smPolicy.PolicyContext.PduSessionId)
+	// PCFDBG-SelfHeal: a new app-session (=a new call) for this subscriber means any
+	// prior call is over. Abnormal call ends (gNB crash / lost BYE -> no STR) otherwise
+	// leave orphaned app-sessions whose GBR PCC rules are never removed; they accumulate
+	// until the next PDU modification is too big and the call fails, forcing a PCF restart.
+	// Purge this subscriber's stale app-sessions here so accumulation is impossible.
+	if len(smPolicy.AppSessions) > 0 {
+		stale := make([]string, 0, len(smPolicy.AppSessions))
+		for oldID := range smPolicy.AppSessions {
+			stale = append(stale, oldID)
+		}
+		for _, oldID := range stale {
+			logger.PolicyAuthorizationlog.Warnf("PCFDBG-SelfHeal purge stale app-session[%s] on new call supi[%s]", oldID, smPolicy.PcfUe.Supi)
+			DeleteAppSessionContextProcedure(oldID, nil)
+		}
+	}
+
 	ue := smPolicy.PcfUe
 	updateSMpolicy := false
 
@@ -349,9 +367,22 @@ func postAppSessCtxProcedure(appSessCtx *models.AppSessionContext) (*models.AppS
 			if medComp.GetMedType() != "" {
 				var5qi = util.MediaTypeTo5qiMap[medComp.GetMedType()]
 			}
+			// IMS Rx app-sessions carry voice/video media that need a GBR bearer;
+			// when the medType mapping falls through to the default, use 5QI 1
+			// (conversational voice) so the UE VoNR precondition can complete.
+			if var5qi == 9 || var5qi == 0 {
+				var5qi = 1
+			}
+			logger.PolicyAuthorizationlog.Warnf("VONR-DBG medType=[%s] var5qi=%d nSub=%d", medComp.GetMedType(), var5qi, len(medComp.GetMedSubComps()))
+			logger.PolicyAuthorizationlog.Warnf("PCFDBG-AppSession create ueIpv4[%s] medType[%s] var5qi[%d] qosRef[%s] nSubComp[%d]",
+				ascReqData.Get().GetUeIpv4(), medComp.GetMedType(), var5qi, medComp.GetQosReference(), len(medComp.GetMedSubComps()))
 
 			if medComp.MedSubComps != nil {
 				for _, medSubComp := range medComp.GetMedSubComps() {
+					for _, fd := range medSubComp.GetFDescs() {
+						logger.PolicyAuthorizationlog.Warnf("PCFDBG-AppSession   subComp fNum[%d] flowUsage[%s] fDesc[%s]",
+							medSubComp.GetFNum(), medSubComp.GetFlowUsage(), fd)
+					}
 					if tempPccRule, problemDetail := handleMediaSubComponent(smPolicy,
 						&medComp, &medSubComp, var5qi); problemDetail != nil {
 						return nil, "", problemDetail
@@ -556,9 +587,35 @@ func postAppSessCtxProcedure(appSessCtx *models.AppSessionContext) (*models.AppS
 			ResourceUri:      openapi.PtrString(util.GetResourceUri(models.SERVICENAME_NPCF_SMPOLICYCONTROL, smPolicyID)),
 			SmPolicyDecision: smPolicy.PolicyDecision,
 		}
+		logSmPolicyDecisionForSMF("create", smPolicyID, smPolicy.PolicyDecision)
 		notifyevent.DispatchSendSMPolicyUpdateNotifyEvent(smPolicy.PolicyContext.NotificationUri, &notification)
 	}
 	return appSessCtx, locationHeader, nil
+}
+
+// logSmPolicyDecisionForSMF dumps the SmPolicyDecision (PccRules + QosDecs) that
+// the PCF is about to send to the SMF, for VoNR dedicated-bearer debugging.
+func logSmPolicyDecisionForSMF(op, smPolicyID string, dec *models.SmPolicyDecision) {
+	if dec == nil {
+		logger.PolicyAuthorizationlog.Warnf("PCFDBG-ToSMF op[%s] smPolicyId[%s] decision is nil", op, smPolicyID)
+		return
+	}
+	nQos := 0
+	if dec.QosDecs != nil {
+		nQos = len(*dec.QosDecs)
+	}
+	logger.PolicyAuthorizationlog.Warnf("PCFDBG-ToSMF op[%s] smPolicyId[%s] nPccRules[%d] nQosDecs[%d]",
+		op, smPolicyID, len(dec.PccRules), nQos)
+	for id, rule := range dec.PccRules {
+		logger.PolicyAuthorizationlog.Warnf("PCFDBG-ToSMF   pccRule[%s] refQosData[%v] precedence[%d] nFlowInfos[%d]",
+			id, rule.RefQosData, rule.GetPrecedence(), len(rule.FlowInfos))
+	}
+	if dec.QosDecs != nil {
+		for id, q := range *dec.QosDecs {
+			logger.PolicyAuthorizationlog.Warnf("PCFDBG-ToSMF   qosDec[%s] var5qi[%d] MaxbrUl[%s] MaxbrDl[%s] GbrUl[%s] GbrDl[%s] arpPriority[%d]",
+				id, q.GetVar5qi(), q.GetMaxbrUl(), q.GetMaxbrDl(), q.GetGbrUl(), q.GetGbrDl(), util.ArpPriority(q))
+		}
+	}
 }
 
 // HandleDeleteAppSession - Deletes an existing Individual Application Session Context
@@ -626,6 +683,7 @@ func DeleteAppSessionContextProcedure(appSessID string,
 		ResourceUri:      openapi.PtrString(util.GetResourceUri(models.SERVICENAME_NPCF_SMPOLICYCONTROL, smPolicyID)),
 		SmPolicyDecision: smPolicy.PolicyDecision,
 	}
+	logSmPolicyDecisionForSMF("delete", smPolicyID, smPolicy.PolicyDecision)
 	notifyevent.DispatchSendSMPolicyUpdateNotifyEvent(smPolicy.PolicyContext.NotificationUri, &notification)
 	logger.PolicyAuthorizationlog.Debugf("send SM Policy[%s] Update Notification", smPolicyID)
 	return nil
@@ -730,6 +788,13 @@ func ModAppSessionContextProcedure(appSessID string,
 			if medComp.GetMedType() != "" {
 				var5qi = util.MediaTypeTo5qiMap[medComp.GetMedType()]
 			}
+			// IMS Rx app-sessions carry voice/video media that need a GBR bearer;
+			// when the medType mapping falls through to the default, use 5QI 1
+			// (conversational voice) so the UE VoNR precondition can complete.
+			if var5qi == 9 || var5qi == 0 {
+				var5qi = 1
+			}
+			logger.PolicyAuthorizationlog.Warnf("VONR-DBG medType=[%s] var5qi=%d nSub=%d", medComp.GetMedType(), var5qi, len(medComp.GetMedSubComps()))
 			if medComp.MedSubComps != nil {
 				for _, medSubComp := range *medComp.MedSubComps {
 					if tempPccRule, problemDetail := handleMediaSubComponent(smPolicy, medComp,
@@ -1665,6 +1730,9 @@ func updateQosInMedSubComp(qosData *models.QosData, comp *models.MediaComponent,
 	if minBwUl != 0.0 {
 		updatedQosData.GbrUl = *openapi.NewNullableString(openapi.PtrString(pcfContext.ConvertBitRateToString(minBwUl)))
 	}
+	logger.PolicyAuthorizationlog.Warnf("PCFDBG-QosUpdate QosId[%s] Var5qi[%d] MaxbrUl[%s] MaxbrDl[%s] GbrUl[%s] GbrDl[%s] ArpPriority[%d] ulExist[%t] dlExist[%t]",
+		updatedQosData.GetQosId(), updatedQosData.GetVar5qi(), updatedQosData.GetMaxbrUl(), updatedQosData.GetMaxbrDl(),
+		updatedQosData.GetGbrUl(), updatedQosData.GetGbrDl(), util.ArpPriority(updatedQosData), ulExist, dlExist)
 	return updatedQosData, ulExist, dlExist
 }
 
@@ -1682,8 +1750,11 @@ func removeMediaComp(appSession *pcfContext.AppSessionData, compN string) {
 		}
 		if comp.MedSubComps != nil {
 			medSubComps := *comp.MedSubComps
-			for fNum := range medSubComps {
-				key := fmt.Sprintf("%s-%s", compN, fNum)
+			for _, medSubComp := range medSubComps {
+				// key MUST match the create-side "%d-%d" (MedCompN-FNum); the old
+				// code used the JSON map-key strings which mismatched -> RemovePccRule
+				// got "" -> the voice PccRule was never removed -> rules accumulated.
+				key := fmt.Sprintf("%d-%d", comp.MedCompN, medSubComp.FNum)
 				pccRuleID := idMaps[key]
 				err := smPolicy.RemovePccRule(pccRuleID, nil)
 				if err != nil {
@@ -1693,12 +1764,13 @@ func removeMediaComp(appSession *pcfContext.AppSessionData, compN string) {
 				delete(appSession.PccRuleIdMapToCompId, pccRuleID)
 			}
 		} else {
-			pccRuleID := idMaps[compN]
+			key := fmt.Sprintf("%d", comp.MedCompN)
+			pccRuleID := idMaps[key]
 			err := smPolicy.RemovePccRule(pccRuleID, nil)
 			if err != nil {
 				logger.PolicyAuthorizationlog.Warnln(err.Error())
 			}
-			delete(appSession.RelatedPccRuleIds, compN)
+			delete(appSession.RelatedPccRuleIds, key)
 			delete(appSession.PccRuleIdMapToCompId, pccRuleID)
 		}
 		delMedComponents := *appSession.AppSessionContext.AscReqData.Get().MedComponents

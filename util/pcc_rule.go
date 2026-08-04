@@ -24,6 +24,14 @@ var MediaTypeTo5qiMap = map[models.MediaType]int32{
 	models.MEDIATYPE_OTHER:       9,
 }
 
+// ArpPriority safely extracts the ARP priority level from a QosData for logging.
+// GetArp() returns a value (not addressable) so GetPriorityLevel (a pointer
+// method) cannot be called inline; copy to a local first.
+func ArpPriority(q models.QosData) int32 {
+	arp := q.GetArp()
+	return arp.GetPriorityLevel()
+}
+
 // Get pcc rule Identity(PccRuleId-%d)
 func GetPccRuleId(id int32) string {
 	return fmt.Sprintf("PccRuleId-%d", id)
@@ -60,15 +68,29 @@ func CreatePccRule(id, precedence int32, flowInfo []models.FlowInformation, appI
 	rule.SetAppId(appID)
 	rule.SetFlowInfos(flowInfo)
 	rule.SetPrecedence(precedence)
+	logger.UtilLog.Warnf("PCFDBG-PccRule create PccRuleId[%s] appId[%s] precedence[%d] nFlowInfos[%d]",
+		rule.GetPccRuleId(), appID, precedence, len(flowInfo))
+	for i := range flowInfo {
+		logger.UtilLog.Warnf("PCFDBG-PccRule   flow[%d] desc[%s] dir[%s] packFiltId[%s]",
+			i, flowInfo[i].GetFlowDescription(), flowInfo[i].GetFlowDirection(), flowInfo[i].GetPackFiltId())
+	}
 	return rule
 }
 
 func CreateQosData(id, var5qi, arp int32) models.QosData {
+	logger.UtilLog.Warnf("PCFDBG-QosData create QosId[%s] Var5qi[%d] ArpPriority[%d]",
+		GetQosId(id), var5qi, arp)
 	return models.QosData{
 		QosId:  GetQosId(id),
 		Var5qi: openapi.PtrInt32(var5qi),
 		Arp: &models.Arp{
 			PriorityLevel: *openapi.NewNullableInt32(openapi.PtrInt32(arp)),
+			// PreemptCap/PreemptVuln are non-pointer, non-omitempty enums in
+			// openapi/v2; leaving them "" makes json.Marshal emit preemptCap:""
+			// which the SMF's openapi.Decode (strict json.Unmarshal) rejects as an
+			// invalid PreemptionCapability -> 400 on POST /nsmf-callback/sm-policies.
+			PreemptCap:  models.PREEMPTIONCAPABILITY_NOT_PREEMPT,
+			PreemptVuln: models.PREEMPTIONVULNERABILITY_PREEMPTABLE,
 		},
 	}
 }
@@ -191,5 +213,16 @@ func SetPccRuleRelatedData(decicion *models.SmPolicyDecision, pccRule *models.Pc
 			decicion.PccRules = make(map[string]models.PccRule)
 		}
 		decicion.PccRules[pccRule.PccRuleId] = *pccRule
+	}
+	if qosData != nil {
+		logger.UtilLog.Warnf("PCFDBG-PccRule setRelatedData PccRuleId[%s] RefQosData[%v] Precedence[%d] nFlowInfos[%d]",
+			pccRule.GetPccRuleId(), pccRule.RefQosData, pccRule.GetPrecedence(), len(pccRule.FlowInfos))
+		for i := range pccRule.FlowInfos {
+			logger.UtilLog.Warnf("PCFDBG-PccRule   flowInfo[%d] desc[%s] dir[%s] packFiltId[%s]",
+				i, pccRule.FlowInfos[i].GetFlowDescription(), pccRule.FlowInfos[i].GetFlowDirection(), pccRule.FlowInfos[i].GetPackFiltId())
+		}
+		logger.UtilLog.Warnf("PCFDBG-QosData attached QosId[%s] Var5qi[%d] MaxbrUl[%s] MaxbrDl[%s] GbrUl[%s] GbrDl[%s] ArpPriority[%d]",
+			qosData.GetQosId(), qosData.GetVar5qi(), qosData.GetMaxbrUl(), qosData.GetMaxbrDl(),
+			qosData.GetGbrUl(), qosData.GetGbrDl(), ArpPriority(*qosData))
 	}
 }

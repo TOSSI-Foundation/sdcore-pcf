@@ -309,7 +309,12 @@ func buildDefaultSessionRule(key string, ambr *models.Ambr, qos *models.Subscrib
 		sessionRule.SetAuthSessAmbr(*ambr)
 	} else {
 		authDefQos.SetVar5qi(5)
-		authDefQos.SetArp(models.Arp{PriorityLevel: *openapi.NewNullableInt32(openapi.PtrInt32(1))})
+		authDefQos.SetArp(models.Arp{
+			PriorityLevel: *openapi.NewNullableInt32(openapi.PtrInt32(1)),
+			// non-omitempty enums: leaving them "" breaks the SMF's openapi.Decode
+			PreemptCap:  models.PREEMPTIONCAPABILITY_NOT_PREEMPT,
+			PreemptVuln: models.PREEMPTIONVULNERABILITY_PREEMPTABLE,
+		})
 		sessionRule.SetAuthDefQos(*authDefQos)
 		sessionRule.SetAuthSessAmbr(models.Ambr{
 			Downlink: "1 Mbps",

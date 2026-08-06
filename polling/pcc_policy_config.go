@@ -138,6 +138,8 @@ func makeQosDesc(id int64, pccQos nfConfigApi.PccQos) models.QosData {
 		QosId: strconv.FormatInt(id, 10),
 		Arp: &models.Arp{
 			PriorityLevel: *openapi.NewNullableInt32(openapi.PtrInt32(pccQos.Arp.GetPriorityLevel())),
+			PreemptCap:    models.PREEMPTIONCAPABILITY_NOT_PREEMPT,
+			PreemptVuln:   models.PREEMPTIONVULNERABILITY_PREEMPTABLE,
 		},
 	}
 	if pccQos.FiveQi != 0 {

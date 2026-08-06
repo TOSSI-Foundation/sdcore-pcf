@@ -14,6 +14,7 @@ import (
 
 	"github.com/omec-project/openapi/v2/models"
 	"github.com/omec-project/pcf/logger"
+	"github.com/omec-project/pcf/util"
 )
 
 const SendSMpolicyUpdateNotifyEventName = "SendSMpolicyUpdateNotify"
@@ -54,6 +55,23 @@ func (e SendSMpolicyUpdateNotifyEvent) Handle() {
 	req.Header.Set("Accept", "application/json")
 
 	logger.NotifyEventLog.Infoln("send SM Policy Update Notification to SMF")
+	if dec := e.request.SmPolicyDecision; dec != nil {
+		nQos := 0
+		if dec.QosDecs != nil {
+			nQos = len(*dec.QosDecs)
+		}
+		logger.NotifyEventLog.Warnf("PCFDBG-ToSMF send uri[%s] nPccRules[%d] nQosDecs[%d]", e.uri, len(dec.PccRules), nQos)
+		for id, rule := range dec.PccRules {
+			logger.NotifyEventLog.Warnf("PCFDBG-ToSMF   pccRule[%s] refQosData[%v] precedence[%d] nFlowInfos[%d]",
+				id, rule.RefQosData, rule.GetPrecedence(), len(rule.FlowInfos))
+		}
+		if dec.QosDecs != nil {
+			for id, q := range *dec.QosDecs {
+				logger.NotifyEventLog.Warnf("PCFDBG-ToSMF   qosDec[%s] var5qi[%d] MaxbrUl[%s] MaxbrDl[%s] GbrUl[%s] GbrDl[%s] arpPriority[%d]",
+					id, q.GetVar5qi(), q.GetMaxbrUl(), q.GetMaxbrDl(), q.GetGbrUl(), q.GetGbrDl(), util.ArpPriority(q))
+			}
+		}
+	}
 	httpResponse, err := sendSMPolicyUpdateNotifyHTTPClient.Do(req)
 	if err != nil {
 		if httpResponse != nil {

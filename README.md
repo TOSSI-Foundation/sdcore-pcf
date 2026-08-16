@@ -1,75 +1,75 @@
-<!--
-SPDX-FileCopyrightText: 2025 Canonical Ltd
-SPDX-FileCopyrightText: 2021 Open Networking Foundation <info@opennetworking.org>
-Copyright 2019 free5GC.org
+# sdcore-pcf — IMS-enabled
 
-SPDX-License-Identifier: Apache-2.0
--->
-[![Go Report Card](https://goreportcard.com/badge/github.com/omec-project/pcf)](https://goreportcard.com/report/github.com/omec-project/pcf)
-[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/omec-project/pcf/badge)](https://scorecard.dev/viewer/?uri=github.com/omec-project/pcf)
+A fork of [omec-project/pcf](https://github.com/omec-project/pcf) at tag **v3.0.0**, carrying the
+changes that let SD-Core authorize IMS media and drive the SMF to install a dedicated GBR bearer.
 
-# pcf
+Branch `setu-ims-rel1` is the SETU IMS Release 1 line. The first commit on it is the unmodified
+upstream tree, so `git diff <baseline>..HEAD` shows exactly what we changed and nothing else.
 
-The Policy Control Function (PCF) supports unified policy framework to govern
-network behaviour, provides policy rules to Control Plane function(s) to enforce
-them and Accesses subscription information relevant for policy decisions in a
-Unified Data Repository (UDR)
+## Why
 
-The reference 3GPP specification for PCF are as follows
-- PCC framework Specification 23.503,
-- Session Management Policy Control - Specification 29.512
-- Policy and Charging Control signalling flows and QoS parameter mapping (Spec 29.513)
+The PCF is where an IMS call becomes network policy. An `Npcf_PolicyAuthorization` app-session arrives
+describing the media a call needs; the PCF has to find the PDU session it belongs to, decide that the
+media is GBR, and hand the SMF a decision it will accept. Stock v3.0.0 does none of those three
+reliably, because none of them was exercised by a non-IMS deployment.
 
+## What changed
 
-## PCF Flow Diagram
-![PCF Flow Diagram](/docs/images/README-PCF.png)
+7 files modified, 1 added — 19 hunks, +158 / −10.
 
-## Dynamic Network configuration (via webconsole)
+| Area | Files |
+|---|---|
+| Session binding | `context/ue.go` · `context/context.go` |
+| GBR classification and app-session lifecycle | `producer/policyauthorization.go` |
+| PCC rules and ARP serialisation | `util/pcc_rule.go` · `producer/smpolicy.go` |
+| N7 notification and policy polling | `internal/notifyevent/send_smpolicy_update.go` · `polling/pcc_policy_config.go` |
+| SBI transport | `insecure_tls.go` *(new)* |
 
-PCF polls the webconsole every 5 seconds to fetch the latest policy configuration.
+`go.mod` and `go.sum` are **byte-identical to upstream v3.0.0**, with zero `replace` directives.
 
-### Setting Up Polling
+## The changes in detail
 
-Include the `webuiUri` of the webconsole in the configuration file
+**Finding the right PDU session.** The UE's IPv4 address is the only reliable join key between an Rx
+app-session and a PDU session — the terminating leg of a call carries no GPSI. Stock code returned the
+first policy in the map regardless of address, which bound a callee's IP to whichever UE happened to
+be first and poisoned the IP-to-SUPI association for every later call. Matching is now exact, and the
+fallback scan stops at the first UE that actually binds instead of being overwritten by a later empty
+one.
+
+**Treating IMS media as GBR.** When the media-type mapping falls through to its default, IMS voice is
+now classified as 5QI 1 (conversational voice). Without this the flow is authorized non-GBR, the
+handset cannot complete its QoS precondition, and the call fails at `580 Precondition Failure`.
+
+**Withdrawing a rule at call end.** Removing a media component used a key built from JSON map-key
+strings, which did not match the composite `MedCompN-FNum` key used when the rule was created. The
+removal silently did nothing, so voice PCC rules accumulated across calls until a PDU modification
+grew too large and calls began failing. The key now matches on both sides.
+
+**Not accumulating orphaned app-sessions.** An abnormal call end — a lost BYE, a crashed gNB, no STR —
+leaves an app-session whose GBR rules are never released. A new app-session for the same subscriber
+means any prior call is over, so stale sessions for that subscriber are purged at that point,
+making accumulation structurally impossible rather than a thing to be restarted out of.
+
+**Serialising something the SMF will accept.** ARP `PreemptCap` and `PreemptVuln` are non-pointer,
+non-omitempty enums in `openapi/v2`. Left unset they marshal as `""`, which the SMF's strict decoder
+rejects as an invalid `PreemptionCapability`, returning 400 on the policy callback. They are now set
+at every construction site. Notably the fix is on the producer side rather than by forking the shared
+model.
+
+## Building
+
+```bash
+make docker-build
 ```
-configuration:
-  ...
-  webuiUri: https://webui:5001 # or http://webui:5001
-  ...
-```
-The scheme (http:// or https://) must be explicitly specified. If no parameter is specified,
-PCF will use `http://webui:5001` by default.
 
-### HTTPS Support
+Standard upstream tooling against the pinned `go.mod`.
 
-If the webconsole is served over HTTPS and uses a custom or self-signed certificate,
-you must install the root CA certificate into the trust store of the PCF environment.
+## Verified
 
-Check the official guide for installing root CA certificates on Ubuntu:
-[Install a Root CA Certificate in the Trust Store](https://documentation.ubuntu.com/server/how-to/security/install-a-root-ca-certificate-in-the-trust-store/index.html)
+Media authorization and release for VoNR and video calls, end to end on commercial handsets against a
+Kamailio IMS bridged by [SETU](https://github.com/coranlabs/SETU). The runtime `PCFDBG-*` markers in
+this branch are what we used to prove the deployed binary matched this source.
 
-## Supported Features
-- PCF provides Access and Mobility Management related policies to the AMF
-Subscription Data retrieval and AM Policy management
-- PCF provides Session Management Policy Control Service to the SMF Subscription
-Data retrieval and SM Policy management
-- Policy Control Function (PCF) shall support interactions with the access and
-mobility policy enforcement in the AMF, through service-based interfaces
+## Licence
 
-## Upcoming Changes in PCF
-- Process configuration received from Configuration Service and prepare PCC
-Rules, Session Rules and Qos Flows
-- Send PCC Rules, Session Rules to SMF when a SMF Creates Policy subscriber
-- Send notification towards SMF PDU Session when PCF detects any changes in
-Subscriber’s Rule/Qos information.
-- Dedicated QoS flows addition and removal through APIs
-
-## 5G Compliance
-
-Compliance of the 5G Network functions can be found at [5G Compliance](https://docs.sd-core.opennetworking.org/main/overview/3gpp-compliance-5g.html)
-
-
-## Reach out to us through
-
-1. #sdcore-dev channel in [Aether Project Slack](https://aether5g-project.slack.com)
-2. Raise Github [issues](https://github.com/omec-project/pcf/issues/new)
+Apache-2.0, as upstream. See `LICENSE` and `NOTICE`.
